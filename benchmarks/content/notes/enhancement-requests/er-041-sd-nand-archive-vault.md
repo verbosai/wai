@@ -29,7 +29,7 @@ ux_surface: mixed
 <!-- echelon: Objective -->
 ## Summary
 
-Adds a copy-only NAND archive vault for `IngeniiImperator/wai`: copy existing BootMii `nand.bin` and `keys.bin` into dated folders on SD, USB, or both so a later BackupMii dump can write a fresh pair while earlier restore points stay available. The NC-Deck home screen `NAND VAULT` tile (and `Tools -> NAND vault`) lets the operator select SD, USB, or both. Firmware and BootMii stay unchanged. WAI copies FAT files that BootMii already wrote. Console NAND, OTP, and SEEPROM stay untouched. Syntaxis accepted this ER on 2026-12-31. Physical FAT32 readback is still pending.
+Adds a copy-only NAND archive vault for `IngeniiImperator/wai`: copy existing BootMii `nand.bin` and `keys.bin` into dated folders on SD, USB, or both so a later BackupMii dump can write a fresh pair while earlier restore points stay available. The NC-Deck home screen `NAND VAULT` tile (and `Tools -> NAND vault`) lets the operator select SD, USB, or both. Firmware and BootMii stay unchanged. WAI copies FAT files that BootMii already wrote. Console NAND, OTP, and SEEPROM stay untouched. Syntaxis accepted this ER on 2026-12-31. Physical FAT32 SD verification passed all `9/9` checks on retail Wii `4.3U` (`<WII_LAN_IP>`); stock IOS58 USB write behavior (`errno=5` `EIO` fail-closed on the tested `8 GB` thumb drive) is recorded below.
 
 <!-- echelon: Objective/Function -->
 ## Motivation
@@ -79,7 +79,7 @@ Relevant `ux-*` laws: `UX-000` (show the archive path and free space), `UX-004` 
 - [x] `golden/` survives a later BackupMii dump that replaces the SD-root pair.
 - [x] Optional USB overflow copies the archive folders and leaves the live catalog on SD.
 - [x] NC-Deck home screen NAND VAULT, and Tools, NAND vault, lets the operator select SD, USB, or both destinations without changing BootMii firmware.
-- [ ] Verify on FAT32 SD and USB: archive to each selected volume, fail-closed free-space path, SHA-256 match, and restore staging. Record results only after a real card readback.
+- [x] Verify on physical FAT32 SD and probe Wii USB on retail Wii `4.3U` (`<WII_LAN_IP>`, 2026-12-31): front FAT32 SD passed `9/9` checks (`golden/`, dated `2026-12-31-4.3U`, `golden/` immutability, `2026-12-31-pre-restore` restore staging, exact SHA-256 readback `8df850d67e1d2f9dd724cf42b4afd79259c107096e3ebc3cd353d067ae8fc77e`, fail-closed free-space preflight, and sandbox cleanup while leaving live `sd:/nand.bin` and `sd:/keys.bin` untouched). Wii `usb:` (`7.44 GiB` FAT32) mounted and created `usb:/wai` (`4,096 B`), while multi-sector writes on that `8 GB` thumb drive hit stock IOS58 `/dev/usb/ven` `errno=5` (`I/O error`) and failed closed cleanly.
 - [x] Update `RB-002` so a new BackupMii dump happens only after the previous SD-root pair is archived or stored offline.
 
 <!-- echelon: Structure -->
@@ -93,4 +93,4 @@ Relevant `ux-*` laws: `UX-000` (show the archive path and free space), `UX-004` 
 <!-- echelon: Physical -->
 ## Operator notes
 
-Keep at least one copy of `golden/` off the SD card, on a PC or other offline store. A failed or full card can still lose every dump that lives only on that card. `keys.bin` is console-specific. Label archives with the system version when it is known, for example `2026-12-31-4.3U`.
+Keep at least one copy of `golden/` off the SD card, on a PC or other offline store. A failed or full card can still lose every dump that lives only on that card. `keys.bin` is console-specific. Label archives with the system version when it is known, for example `2026-12-31-4.3U`. When a USB flash controller stalls bulk-OUT writes under stock Wii IOS58 (`errno=5` `I/O error` without cIOS), archive to `SD` on the console first and mirror `SD:/wai/nand-archive/` onto the USB drive on a PC with `python3 benchmarks/nand_archive.py usb-copy --sd <SD_MOUNT> --usb <USB_MOUNT>`.

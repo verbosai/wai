@@ -107,12 +107,19 @@ int main(void) {
         check(na_archive_dests(sd, sd, usb, NA_DEST_USB, "usb-only", &cfg, &res) == 0, "USB-only archive succeeds");
         check(na_archive_dests(sd, sd, usb, 0, "none", &cfg, &res) != 0, "fail closed when no destination is selected");
         {
-            char missing_usb[320], untouched_sd[320];
+            char missing_usb[320], untouched_sd[320], colon_usb[320], colon_golden[360];
             snprintf(missing_usb, sizeof missing_usb, "%s/no-such-usb", tmpl);
             snprintf(untouched_sd, sizeof untouched_sd, "%s/wai/nand-archive/2026-12-31-atomic", sd);
             check(na_archive_dests(sd, sd, missing_usb, NA_DEST_SD | NA_DEST_USB, "atomic", &cfg, &res) != 0,
                   "fail closed when USB destination is missing");
             check(access(untouched_sd, F_OK) != 0, "preflight failure leaves SD untouched");
+            snprintf(colon_usb, sizeof colon_usb, "%s/usb:", tmpl);
+            mkdir(colon_usb, 0777);
+            check(na_archive_dests(sd, sd, colon_usb, NA_DEST_USB, "4.3U", &cfg, &res) == 0 &&
+                      strstr(res.dest, "usb:/wai/nand-archive/golden") != NULL,
+                  "colon volume root joins with slash before wai/");
+            snprintf(colon_golden, sizeof colon_golden, "%s/wai/nand-archive/golden/nand.bin", colon_usb);
+            check(na_sha256_file(colon_golden, hash_after) == 0, "colon volume root golden/ readable");
         }
     }
 

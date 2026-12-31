@@ -6,6 +6,7 @@
 #include "nand_archive.h"
 
 #include <dirent.h>
+#include <errno.h>
 #include <fat.h>
 #include <gccore.h>
 #include <ogc/lwp_watchdog.h>
@@ -40,7 +41,7 @@ static void rm_tree(const char *path) {
     DIR *dir;
     struct dirent *ent;
     struct stat st;
-    if (!path || !strstr(path, ".nand_verify_")) return;
+    if (!path || !strstr(path, "nand_verify_")) return;
     if (stat(path, &st) != 0) return;
     if (!S_ISDIR(st.st_mode)) {
         unlink(path);
@@ -60,15 +61,32 @@ static void rm_tree(const char *path) {
     rmdir(path);
 }
 
-static int write_seeded_file(const char *path, uint32_t seed, size_t total) {
-    FILE *f = fopen(path, "wb");
+static int ensure_dir(const char *path, char *err, size_t err_sz) {
+    struct stat st;
+    if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) return 0;
+    errno = 0;
+    if (mkdir(path, 0777) == 0 || errno == EEXIST) {
+        if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) return 0;
+    }
+    if (err && err_sz) snprintf(err, err_sz, "mkdir %s errno=%d (%s)", path, errno, strerror(errno));
+    return -1;
+}
+
+static int write_seeded_file(const char *path, uint32_t seed, size_t total, char *err, size_t err_sz) {
+    FILE *f;
     uint8_t *buf;
     size_t chunk = 16384, left = total;
     uint32_t x = seed ? seed : 1u;
-    if (!f) return -1;
+    errno = 0;
+    f = fopen(path, "wb");
+    if (!f) {
+        if (err && err_sz) snprintf(err, err_sz, "fopen %s errno=%d (%s)", path, errno, strerror(errno));
+        return -1;
+    }
     buf = (uint8_t *)malloc(chunk);
     if (!buf) {
         fclose(f);
+        if (err && err_sz) snprintf(err, err_sz, "malloc failed");
         return -1;
     }
     while (left > 0) {
@@ -79,7 +97,9 @@ static int write_seeded_file(const char *path, uint32_t seed, size_t total) {
             x ^= x << 5;
             buf[i] = (uint8_t)(x & 0xffu);
         }
+        errno = 0;
         if (fwrite(buf, 1, n, f) != n) {
+            if (err && err_sz) snprintf(err, err_sz, "fwrite %s errno=%d (%s)", path, errno, strerror(errno));
             free(buf);
             fclose(f);
             return -1;
@@ -87,17 +107,22 @@ static int write_seeded_file(const char *path, uint32_t seed, size_t total) {
         left -= n;
     }
     free(buf);
-    if (fflush(f) != 0 || fclose(f) != 0) return -1;
+    errno = 0;
+    if (fflush(f) != 0 || fclose(f) != 0) {
+        if (err && err_sz) snprintf(err, err_sz, "fclose %s errno=%d (%s)", path, errno, strerror(errno));
+        return -1;
+    }
     return 0;
 }
 
-static int write_seeded_pair(const char *root, uint32_t nand_seed, uint32_t keys_seed) {
+static int write_seeded_pair(const char *root, uint32_t nand_seed, uint32_t keys_seed, char *err, size_t err_sz) {
     char nand_p[NA_PATH_MAX], keys_p[NA_PATH_MAX];
-    mkdir(root, 0777);
+    if (err && err_sz) err[0] = '\0';
+    if (ensure_dir(root, err, err_sz) != 0) return -1;
     snprintf(nand_p, sizeof nand_p, "%s/nand.bin", root);
     snprintf(keys_p, sizeof keys_p, "%s/keys.bin", root);
-    if (write_seeded_file(nand_p, nand_seed, 131072u) != 0) return -1;
-    if (write_seeded_file(keys_p, keys_seed, 1024u) != 0) return -1;
+    if (write_seeded_file(nand_p, nand_seed, 131072u, err, err_sz) != 0) return -1;
+    if (write_seeded_file(keys_p, keys_seed, 1024u, err, err_sz) != 0) return -1;
     return 0;
 }
 
@@ -113,13 +138,14 @@ static void vcheck(FILE *logf, int *total, int *failed, int ok, const char *name
 }
 
 static int run_fat32_verify(void) {
-    const char *sd_vroot = "sd:/wai/.nand_verify_sd";
-    const char *usb_vroot = "usb:/wai/.nand_verify_usb";
+    const char *sd_vroot = "sd:/wai/nand_verify_sd";
+    const char *usb_vroot = "usb:/wai/nand_verify_usb";
     unsigned long long sd_free = 0, sd_tot = 0, usb_free = 0, usb_tot = 0;
     int sd_ok, usb_ok, total = 0, failed = 0;
     NaConfig cfg, cfg_full;
     NaResult res;
-    char golden_sha[NA_HASH_HEX] = "", sha_a[NA_HASH_HEX] = "", sha_b[NA_HASH_HEX] = "", pbuf[NA_PATH_MAX];
+    char golden_sha[NA_HASH_HEX] = "", sha_a[NA_HASH_HEX] = "", sha_b[NA_HASH_HEX] = "";
+    char pbuf[NA_PATH_MAX], io_err[160] = "";
     FILE *logf;
     u64 t0 = gettime();
 
@@ -151,9 +177,10 @@ static int run_fat32_verify(void) {
     }
     vcheck(logf, &total, &failed, 1, "sd_mounted", "front FAT32 SD mounted");
 
+    rm_tree("sd:/wai/.nand_verify_sd");
     rm_tree(sd_vroot);
     if (usb_ok) {
-        mkdir("usb:/wai", 0777);
+        rm_tree("usb:/wai/.nand_verify_usb");
         rm_tree(usb_vroot);
     }
 
@@ -164,32 +191,41 @@ static int run_fat32_verify(void) {
     cfg_full = cfg;
     cfg_full.min_free = ~(uint64_t)0;
 
-    vcheck(logf, &total, &failed, write_seeded_pair(sd_vroot, 0x11111111u, 0xAAAA0001u) == 0,
-           "sd_seed_pair_1", "131072 B nand + 1024 B keys");
+    {
+        int ok = write_seeded_pair(sd_vroot, 0x11111111u, 0xAAAA0001u, io_err, sizeof io_err) == 0;
+        vcheck(logf, &total, &failed, ok, "sd_seed_pair_1", ok ? "131072 B nand + 1024 B keys" : io_err);
+    }
     snprintf(pbuf, sizeof pbuf, "%s/nand.bin", sd_vroot);
+    golden_sha[0] = '\0';
     vcheck(logf, &total, &failed, na_sha256_file(pbuf, golden_sha) == 0, "sd_source_sha256", golden_sha);
 
-    vcheck(logf, &total, &failed,
-           na_archive_dests(sd_vroot, sd_vroot, usb_vroot, NA_DEST_SD, "4.3U", &cfg, &res) == 0 &&
-               strstr(res.dest, "/golden") != NULL && strcmp(res.nand_sha256, golden_sha) == 0,
-           "sd_archive_golden", res.dest);
+    {
+        int ok = na_archive_dests(sd_vroot, sd_vroot, usb_vroot, NA_DEST_SD, "4.3U", &cfg, &res) == 0 &&
+                 strstr(res.dest, "/golden") != NULL && strcmp(res.nand_sha256, golden_sha) == 0;
+        vcheck(logf, &total, &failed, ok, "sd_archive_golden", ok ? res.dest : res.error);
+    }
 
-    vcheck(logf, &total, &failed,
-           write_seeded_pair(sd_vroot, 0x22222222u, 0xAAAA0001u) == 0 &&
-               na_archive_dests(sd_vroot, sd_vroot, usb_vroot, NA_DEST_SD, "4.3U", &cfg, &res) == 0 &&
-               strstr(res.dest, "2026-12-31-4.3U") != NULL,
-           "sd_archive_dated", res.dest);
+    {
+        int ok = write_seeded_pair(sd_vroot, 0x22222222u, 0xAAAA0001u, io_err, sizeof io_err) == 0 &&
+                 na_archive_dests(sd_vroot, sd_vroot, usb_vroot, NA_DEST_SD, "4.3U", &cfg, &res) == 0 &&
+                 strstr(res.dest, "2026-12-31-4.3U") != NULL;
+        vcheck(logf, &total, &failed, ok, "sd_archive_dated", ok ? res.dest : (io_err[0] ? io_err : res.error));
+    }
 
     snprintf(pbuf, sizeof pbuf, "%s/wai/nand-archive/golden/nand.bin", sd_vroot);
+    sha_a[0] = '\0';
     vcheck(logf, &total, &failed, na_sha256_file(pbuf, sha_a) == 0 && strcmp(sha_a, golden_sha) == 0,
            "sd_golden_immutable", sha_a);
 
-    vcheck(logf, &total, &failed,
-           write_seeded_pair(sd_vroot, 0x33333333u, 0xAAAA0001u) == 0 &&
-               na_restore(sd_vroot, "golden", &cfg, &res) == 0 && res.archived_current[0] != '\0',
-           "sd_restore_staging", res.archived_current);
+    {
+        int ok = write_seeded_pair(sd_vroot, 0x33333333u, 0xAAAA0001u, io_err, sizeof io_err) == 0 &&
+                 na_restore(sd_vroot, "golden", &cfg, &res) == 0 && res.archived_current[0] != '\0';
+        vcheck(logf, &total, &failed, ok, "sd_restore_staging",
+               ok ? res.archived_current : (io_err[0] ? io_err : res.error));
+    }
 
     snprintf(pbuf, sizeof pbuf, "%s/nand.bin", sd_vroot);
+    sha_a[0] = '\0';
     vcheck(logf, &total, &failed, na_sha256_file(pbuf, sha_a) == 0 && strcmp(sha_a, golden_sha) == 0,
            "sd_restore_readback_sha256", sha_a);
 
@@ -200,28 +236,39 @@ static int run_fat32_verify(void) {
            "sd_fail_closed_free_space", res.error);
 
     if (usb_ok) {
-        char src_found[NA_PATH_MAX];
-        vcheck(logf, &total, &failed, 1, "usb_mounted", "Wii USB FAT32 storage mounted");
-        vcheck(logf, &total, &failed,
-               na_archive_dests(sd_vroot, sd_vroot, usb_vroot, NA_DEST_USB, "4.3U", &cfg, &res) == 0 &&
-                   strstr(res.dest, "/golden") != NULL && strcmp(res.nand_sha256, golden_sha) == 0,
-               "usb_only_golden", res.dest);
+        char src_found[NA_PATH_MAX] = "";
+        int usb_dir_ok = ensure_dir("usb:/wai", io_err, sizeof io_err) == 0 &&
+                         ensure_dir(usb_vroot, io_err, sizeof io_err) == 0;
+        vcheck(logf, &total, &failed, usb_dir_ok, "usb_mounted",
+               usb_dir_ok ? "Wii USB FAT32 storage mounted and writable" : io_err);
 
-        vcheck(logf, &total, &failed,
-               write_seeded_pair(sd_vroot, 0x44444444u, 0xAAAA0001u) == 0 &&
-                   na_archive_dests(sd_vroot, sd_vroot, usb_vroot, NA_DEST_SD | NA_DEST_USB, "dual", &cfg, &res) == 0,
-               "dual_sd_and_usb_archive", res.dest);
+        {
+            int ok = usb_dir_ok &&
+                     na_archive_dests(sd_vroot, sd_vroot, usb_vroot, NA_DEST_USB, "4.3U", &cfg, &res) == 0 &&
+                     strstr(res.dest, "/golden") != NULL && strcmp(res.nand_sha256, golden_sha) == 0;
+            vcheck(logf, &total, &failed, ok, "usb_only_golden", ok ? res.dest : (usb_dir_ok ? res.error : io_err));
+        }
 
+        {
+            int ok = usb_dir_ok &&
+                     write_seeded_pair(sd_vroot, 0x44444444u, 0xAAAA0001u, io_err, sizeof io_err) == 0 &&
+                     na_archive_dests(sd_vroot, sd_vroot, usb_vroot, NA_DEST_SD | NA_DEST_USB, "dual", &cfg, &res) == 0;
+            vcheck(logf, &total, &failed, ok, "dual_sd_and_usb_archive",
+                   ok ? res.dest : (io_err[0] ? io_err : res.error));
+        }
+
+        sha_a[0] = sha_b[0] = '\0';
         snprintf(pbuf, sizeof pbuf, "%s/wai/nand-archive/2026-12-31-dual/nand.bin", sd_vroot);
         int ok_sd = na_sha256_file(pbuf, sha_a) == 0;
         snprintf(pbuf, sizeof pbuf, "%s/wai/nand-archive/2026-12-31-dual/nand.bin", usb_vroot);
         int ok_usb = na_sha256_file(pbuf, sha_b) == 0;
         vcheck(logf, &total, &failed, ok_sd && ok_usb && strcmp(sha_a, sha_b) == 0 && strcmp(sha_a, res.nand_sha256) == 0,
-               "dual_sd_usb_sha256_match", sha_b);
+               "dual_sd_usb_sha256_match", ok_usb ? sha_b : "missing USB dual archive file");
 
+        sha_a[0] = '\0';
         snprintf(pbuf, sizeof pbuf, "%s/wai/nand-archive/golden/nand.bin", usb_vroot);
         vcheck(logf, &total, &failed, na_sha256_file(pbuf, sha_a) == 0 && strcmp(sha_a, golden_sha) == 0,
-               "usb_golden_immutable", sha_a);
+               "usb_golden_immutable", sha_a[0] ? sha_a : "missing USB golden file");
 
         snprintf(pbuf, sizeof pbuf, "%s/wai/nand-archive/2026-12-31-atomic-full", sd_vroot);
         vcheck(logf, &total, &failed,
@@ -229,11 +276,13 @@ static int run_fat32_verify(void) {
                    access(pbuf, F_OK) != 0,
                "dual_fail_closed_atomic_preflight", res.error);
 
-        vcheck(logf, &total, &failed,
-               write_seeded_pair(usb_vroot, 0x55555555u, 0xBBBB0002u) == 0 &&
-                   na_find_source("sd:/wai/.no_such_sd", usb_vroot, src_found, sizeof src_found) == 0 &&
-                   strcmp(src_found, usb_vroot) == 0,
-               "usb_source_fallback", src_found);
+        {
+            int ok = usb_dir_ok &&
+                     write_seeded_pair(usb_vroot, 0x55555555u, 0xBBBB0002u, io_err, sizeof io_err) == 0 &&
+                     na_find_source("sd:/wai/.no_such_sd", usb_vroot, src_found, sizeof src_found) == 0 &&
+                     strcmp(src_found, usb_vroot) == 0;
+            vcheck(logf, &total, &failed, ok, "usb_source_fallback", ok ? src_found : io_err);
+        }
     } else {
         snprintf(pbuf, sizeof pbuf, "%s/wai/nand-archive/2026-12-31-atomic-nousb", sd_vroot);
         vcheck(logf, &total, &failed,
@@ -246,7 +295,7 @@ static int run_fat32_verify(void) {
     if (usb_ok) rm_tree(usb_vroot);
     vcheck(logf, &total, &failed,
            access(sd_vroot, F_OK) != 0 && (!usb_ok || access(usb_vroot, F_OK) != 0),
-           "sandbox_cleanup", "removed .nand_verify_*");
+           "sandbox_cleanup", "removed nand_verify_*");
 
 done:
     if (logf) {

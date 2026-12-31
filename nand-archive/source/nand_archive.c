@@ -124,7 +124,7 @@ static int join_path(char *dst, size_t dst_sz, const char *a, const char *b) {
     size_t alen;
     if (!dst || !a || !b) return -1;
     alen = strlen(a);
-    if (alen > 0 && (a[alen - 1] == '/' || a[alen - 1] == ':')) {
+    if (alen > 0 && a[alen - 1] == '/') {
         if (snprintf(dst, dst_sz, "%s%s", a, b) >= (int)dst_sz) return -1;
     } else {
         if (snprintf(dst, dst_sz, "%s/%s", a, b) >= (int)dst_sz) return -1;
@@ -170,12 +170,19 @@ static int mkdir_p(const char *path) {
 static uint64_t free_bytes(const char *path) {
     struct statvfs vfs;
     char probe[NA_PATH_MAX];
-    snprintf(probe, sizeof probe, "%s", path);
+    size_t n;
+    if (!path || !path[0]) return 0;
+    n = strlen(path);
+    if (path[n - 1] == ':') {
+        if (snprintf(probe, sizeof probe, "%s/", path) >= (int)sizeof probe) return 0;
+    } else {
+        if (snprintf(probe, sizeof probe, "%s", path) >= (int)sizeof probe) return 0;
+    }
     while (statvfs(probe, &vfs) != 0) {
         char *slash = strrchr(probe, '/');
         if (!slash) return 0;
-        if (slash == probe) {
-            probe[1] = '\0';
+        if (slash == probe || (slash > probe && slash[-1] == ':')) {
+            slash[1] = '\0';
             if (statvfs(probe, &vfs) != 0) return 0;
             break;
         }
